@@ -2551,13 +2551,16 @@
       <div class="builder-hint">የመረጧቸው እቃዎች ወደ ቅርጫት ይጨመራሉ · Selected items are added to your cart.</div>
     </div>
   </div>
+</div><!-- /.builder-overlay -->
+
+<!-- Product gallery (outside builder so it can always show) -->
 <div class="product-viewer" id="productViewer" hidden>
   <div class="pv-backdrop" id="pvClose"></div>
   <div class="pv-card">
     <button type="button" class="pv-x" id="pvX" aria-label="Close">&times;</button>
     <div class="pv-gallery" id="pvGallery">
       <button type="button" class="pv-nav prev" id="pvPrev" aria-label="Previous">‹</button>
-      <img id="pvImg" src="" alt="">
+      <img id="pvImg" src="" alt="" title="Tap to view full size">
       <button type="button" class="pv-nav next" id="pvNext" aria-label="Next">›</button>
     </div>
     <div class="pv-dots" id="pvDots"></div>
@@ -2571,13 +2574,13 @@
   </div>
 </div>
 
-<!-- Full-screen photo lightbox -->
+<!-- Full-screen photo when customer taps the gallery image -->
 <div class="photo-lightbox" id="photoLightbox" hidden>
   <button type="button" class="lb-close" id="lbClose" aria-label="Close">&times;</button>
   <button type="button" class="lb-nav lb-prev" id="lbPrev" aria-label="Previous">‹</button>
   <img id="lbImg" src="" alt="">
   <button type="button" class="lb-nav lb-next" id="lbNext" aria-label="Next">›</button>
-  <div class="lb-hint">Tap photo or × to close · swipe or arrows for next</div>
+  <div class="lb-hint">Tap photo or × to close · arrows for next</div>
 </div>
 
 <div class="toast" id="toast"><span class="dot"></span><span id="toastText"></span></div>
@@ -3373,82 +3376,104 @@
 
   // Full-screen view when customer taps the photo in the gallery
   function openPhotoLightbox(src){
-    var lb = document.getElementById('photoLightbox');
-    var img = document.getElementById('lbImg');
-    if (!lb || !img) return;
-    if (!src && pvList.length) src = pvList[pvIndex];
+    if (!src && pvList && pvList.length) {
+      var i = ((pvIndex % pvList.length) + pvList.length) % pvList.length;
+      src = pvList[i];
+    }
     if (!src) return;
+
+    // Create overlay every time so nothing can hide it
+    var old = document.getElementById('photoLightboxDyn');
+    if (old) old.remove();
+
+    var multi = !!(pvList && pvList.length > 1);
+    var wrap = document.createElement('div');
+    wrap.id = 'photoLightboxDyn';
+    wrap.setAttribute('role', 'dialog');
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.95);padding:12px;';
+
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText = 'position:absolute;top:12px;right:14px;width:44px;height:44px;border:none;border-radius:50%;background:rgba(255,255,255,0.2);color:#fff;font-size:28px;cursor:pointer;z-index:2;';
+    closeBtn.onclick = function(e){ e.stopPropagation(); wrap.remove(); };
+
+    var img = document.createElement('img');
     img.src = src;
-    img.alt = (pvProduct && pvProduct.name) || '';
-    var multi = pvList.length > 1;
-    var prev = document.getElementById('lbPrev');
-    var next = document.getElementById('lbNext');
-    if (prev) prev.style.display = multi ? '' : 'none';
-    if (next) next.style.display = multi ? '' : 'none';
-    lb.hidden = false;
-    lb.removeAttribute('hidden');
-    lb.style.display = 'flex';
+    img.alt = (pvProduct && pvProduct.name) || 'Product photo';
+    img.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain;cursor:zoom-out;';
+    img.onclick = function(e){ e.stopPropagation(); wrap.remove(); };
+
+    wrap.appendChild(closeBtn);
+    if (multi) {
+      var prev = document.createElement('button');
+      prev.type = 'button';
+      prev.textContent = '‹';
+      prev.style.cssText = 'position:absolute;left:10px;top:50%;transform:translateY(-50%);width:44px;height:44px;border:none;border-radius:50%;background:rgba(255,255,255,0.2);color:#fff;font-size:28px;cursor:pointer;z-index:2;';
+      prev.onclick = function(e){
+        e.stopPropagation();
+        pvIndex = (pvIndex - 1 + pvList.length) % pvList.length;
+        if (typeof showPvImage === 'function') showPvImage();
+        img.src = pvList[pvIndex];
+      };
+      var next = document.createElement('button');
+      next.type = 'button';
+      next.textContent = '›';
+      next.style.cssText = 'position:absolute;right:10px;top:50%;transform:translateY(-50%);width:44px;height:44px;border:none;border-radius:50%;background:rgba(255,255,255,0.2);color:#fff;font-size:28px;cursor:pointer;z-index:2;';
+      next.onclick = function(e){
+        e.stopPropagation();
+        pvIndex = (pvIndex + 1) % pvList.length;
+        if (typeof showPvImage === 'function') showPvImage();
+        img.src = pvList[pvIndex];
+      };
+      wrap.appendChild(prev);
+      wrap.appendChild(next);
+    }
+    wrap.appendChild(img);
+    wrap.addEventListener('click', function(){ wrap.remove(); });
+    document.body.appendChild(wrap);
+
+    // also keep static lightbox in sync if present
+    var lb = document.getElementById('photoLightbox');
+    if (lb) {
+      var li = document.getElementById('lbImg');
+      if (li) li.src = src;
+    }
   }
   function closePhotoLightbox(){
+    var d = document.getElementById('photoLightboxDyn');
+    if (d) d.remove();
     var lb = document.getElementById('photoLightbox');
-    if (!lb) return;
-    lb.hidden = true;
-    lb.setAttribute('hidden', '');
-    lb.style.display = 'none';
-  }
-  function bindPhotoLightbox(){
-    if (window.__lbBound) return;
-    window.__lbBound = true;
-    var pvImg = document.getElementById('pvImg');
-    if (pvImg) {
-      pvImg.style.cursor = 'zoom-in';
-      pvImg.addEventListener('click', function(e){
-        e.stopPropagation();
-        if (pvImg.src) openPhotoLightbox(pvImg.src);
-      });
-    }
-    var closeB = document.getElementById('lbClose');
-    var lb = document.getElementById('photoLightbox');
-    var lbImg = document.getElementById('lbImg');
-    if (closeB) closeB.onclick = function(e){ e.stopPropagation(); closePhotoLightbox(); };
-    if (lb) lb.addEventListener('click', function(e){
-      if (e.target === lb || e.target.id === 'lbImg') closePhotoLightbox();
-    });
-    var prev = document.getElementById('lbPrev');
-    var next = document.getElementById('lbNext');
-    if (prev) prev.onclick = function(e){
-      e.stopPropagation();
-      if (pvList.length > 1) { pvIndex--; showPvImage(); openPhotoLightbox(pvList[pvIndex]); }
-    };
-    if (next) next.onclick = function(e){
-      e.stopPropagation();
-      if (pvList.length > 1) { pvIndex++; showPvImage(); openPhotoLightbox(pvList[pvIndex]); }
-    };
-    document.addEventListener('keydown', function(e){
-      var box = document.getElementById('photoLightbox');
-      if (!box || box.hidden) return;
-      if (e.key === 'Escape') closePhotoLightbox();
-      if (e.key === 'ArrowLeft' && pvList.length > 1) { pvIndex--; showPvImage(); openPhotoLightbox(pvList[pvIndex]); }
-      if (e.key === 'ArrowRight' && pvList.length > 1) { pvIndex++; showPvImage(); openPhotoLightbox(pvList[pvIndex]); }
-    });
-    // swipe in lightbox
     if (lb) {
-      var sx = 0;
-      lb.addEventListener('touchstart', function(e){
-        if (e.touches && e.touches[0]) sx = e.touches[0].clientX;
-      }, { passive: true });
-      lb.addEventListener('touchend', function(e){
-        if (pvList.length <= 1 || !e.changedTouches || !e.changedTouches[0]) return;
-        var d = sx - e.changedTouches[0].clientX;
-        if (Math.abs(d) > 40) {
-          if (d > 0) pvIndex++; else pvIndex--;
-          showPvImage();
-          openPhotoLightbox(pvList[((pvIndex % pvList.length) + pvList.length) % pvList.length]);
-        }
-      }, { passive: true });
+      lb.hidden = true;
+      lb.setAttribute('hidden', '');
+      lb.style.display = 'none';
     }
   }
-  bindPhotoLightbox();
+  // Tap gallery image → full view (capture phase, always)
+  document.addEventListener('click', function(e){
+    var t = e.target;
+    if (!t || t.id !== 'pvImg') return;
+    if (!t.src) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openPhotoLightbox(t.src);
+  }, true);
+
+
+  // Always open full photo when tapping #pvImg (gallery image)
+  document.addEventListener('click', function(e){
+    var t = e.target;
+    if (!t) return;
+    if (t.id === 'pvImg' || (t.closest && t.closest('#pvGallery') && t.tagName === 'IMG')) {
+      e.preventDefault();
+      e.stopPropagation();
+      var src = (t.src) || (document.getElementById('pvImg') && document.getElementById('pvImg').src);
+      if (src && typeof openPhotoLightbox === 'function') openPhotoLightbox(src);
+      return;
+    }
+  }, true);
 
 
   // Tap any product photo → open gallery (event delegation)
@@ -4556,14 +4581,19 @@
     try{
       if(!ADS || !ADS.length){
         ADS = [1,2,3,4,5,6].map(function(n){
-          return { slot:n, booked:false, title:'Your brand here', text:'Slot '+n+' — advertise here', href:AD_CONTACT, cta:'Advertise here', img:'photos/ad'+n+'.jpg', motion:'none' };
+          return { slot:n, booked:false, title:'Your brand here · ቦታ '+n, text:'Third-party ad place. Call 0912 602 888 to book.', href:AD_CONTACT, cta:'Book this slot', img:'', motion:'none' };
         });
       }
+      ADS = normalizeAds(ADS);
       var html = ADS.map(renderAdCard).join('');
       if(!html) return;
       ['adRail','adRailMobile','bottomAdStrip'].forEach(function(id){
         var el = document.getElementById(id);
-        if(el) el.innerHTML = html;
+        if(el){
+          el.innerHTML = html;
+          el.style.display = '';
+          el.style.visibility = 'visible';
+        }
       });
     }catch(err){ console.warn('renderAllAds', err); }
   }
