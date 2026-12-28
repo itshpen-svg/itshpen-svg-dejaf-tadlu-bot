@@ -456,7 +456,36 @@
     return 'pcs';
   }
   function esc(s){ return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); }
-  function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show'); setTimeout(function(){ t.classList.remove('show'); },2200); }
+  // Auto-post new products to Telegram channel via Render bot
+  const BOT_NOTIFY_URL = 'https://itshpen-svg-dejaf-tadlu-bot.onrender.com/notify/new-product';
+  const BOT_NOTIFY_SECRET = 'Dejaf-tadlu-notify-d4e5a1f6tat2a';
+  const SHOP_PUBLIC_URL = 'https://itshpen-svg.github.io/';
+
+  async function notifyTelegramNewProduct(p){
+    if(!BOT_NOTIFY_URL || !p) return false;
+    try{
+      var res = await fetch(BOT_NOTIFY_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Notify-Secret': BOT_NOTIFY_SECRET
+        },
+        body: JSON.stringify({
+          name: p.name || '',
+          price: p.price,
+          sale: p.sale,
+          desc: p.desc || '',
+          cat: p.cat || '',
+          img: p.img || p.photo || '',
+          url: SHOP_PUBLIC_URL
+        })
+      });
+      if(!res.ok){ console.warn('telegram notify HTTP', res.status); return false; }
+      return true;
+    }catch(e){ console.warn('telegram notify', e); return false; }
+  }
+
+    function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show'); setTimeout(function(){ t.classList.remove('show'); },2200); }
   async function hashPassword(str){ const buf=await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str)); return Array.from(new Uint8Array(buf)).map(function(b){ return b.toString(16).padStart(2,'0'); }).join(''); }
   async function ensureDefaultHash(){ if(!ADMIN_PASSWORD_HASH) ADMIN_PASSWORD_HASH = await hashPassword('dejaf2026'); }
   async function getActivePasswordHash(){ await ensureDefaultHash(); return localStorage.getItem(PASS_HASH_KEY) || ADMIN_PASSWORD_HASH; }
@@ -570,7 +599,8 @@
     if(!firebaseReady||!db) return null;
     var val=(await db.ref('ads').once('value')).val();
     if(!val) return null;
-    return Array.isArray(val)?val.filter(Boolean):Object.keys(val).map(function(k){return val[k];}).filter(Boolean);
+    if(Array.isArray(val)) return val.filter(Boolean);
+    return Object.keys(val).map(function(k){ return val[k]; }).filter(Boolean);
   }
   var adsList = loadAds();
   function ensureSixAds(){
@@ -608,24 +638,59 @@
   function closeAdModal(){ var m=document.getElementById('adModal'); if(m) m.classList.remove('open'); }
   async function saveAdFromModal(){
     var slot=Number(document.getElementById('adSlot').value)||1;
+    var bookedVal = document.getElementById('adBooked').value === 'true';
     var obj={
       slot:slot,
-      booked:document.getElementById('adBooked').value==='true',
-      title:document.getElementById('adTitle').value.trim(),
+      booked: bookedVal,
+      title:document.getElementById('adTitle').value.trim() || ('Slot '+slot),
       motion:document.getElementById('adMotion').value||'none',
-      text:document.getElementById('adText').value.trim(),
+      text:document.getElementById('adText').value.trim() || '',
       href:document.getElementById('adHref').value.trim()||'tel:+251912602888',
       cta:document.getElementById('adCta').value.trim()||'Learn more',
-      img:document.getElementById('adImg').value.trim()||('photos/ad'+slot+'.jpg')
+      img:document.getElementById('adImg').value.trim()||('photos/ad'+slot+'.jpg'),
+      updatedAt: Date.now()
     };
     var idx=adsList.findIndex(function(x){ return Number(x.slot)===slot; });
     if(idx>=0) adsList[idx]=obj; else adsList.push(obj);
     ensureSixAds();
+    adsList.sort(function(a,b){ return (a.slot||0)-(b.slot||0); });
     saveAdsLocal(adsList);
     renderAdsTable();
     closeAdModal();
-    try{ await pushAdsToCloud(adsList); toast('Ad saved & synced to shop'); }
-    catch(e){ toast('Ad saved on this device (enable Firebase rules for ads to sync everywhere)'); }
+    if(!firebaseReady || !db){
+      toast('Saved on this browser only — Firebase not connected');
+      return;
+    }
+    try{
+      var payload = {};
+      adsList.forEach(function(a){
+        if(a && a.slot){
+          payload[String(a.slot)] = {
+            slot: Number(a.slot),
+            booked: !!a.booked,
+            title: a.title || '',
+            motion: a.motion || 'none',
+            text: a.text || '',
+            href: a.href || 'tel:+251912602888',
+            cta: a.cta || 'Learn more',
+            img: a.img || ('photos/ad'+a.slot+'.jpg'),
+            updatedAt: a.updatedAt || Date.now()
+          };
+        }
+      });
+      await db.ref('ads').set(payload);
+      // verify write
+      var check = (await db.ref('ads/'+slot).once('value')).val();
+      if(check && check.title === obj.title){
+        toast(bookedVal ? ('Slot '+slot+' LIVE on shop — refresh the website') : ('Slot '+slot+' saved (Available)'));
+      } else {
+        toast('Saved — refresh the shop. If empty, fix Firebase Rules for /ads');
+      }
+    }catch(e){
+      console.error('ads push failed', e);
+      var msg = (e && e.message) ? String(e.message) : 'permission denied';
+      toast('Firebase blocked ads: '+msg.slice(0,80)+' — set rules for /ads');
+    }
   }
   function bindAdsUI(){
     var add=document.getElementById('btnAddAd');
@@ -747,9 +812,13 @@
     if(img2) obj.img2=img2;
     if(builder) obj.builder=true;
     obj.inStock=inStock;
-    if(editingId==null) products.push(obj);
+    var isNew = (editingId==null);
+    if(isNew) products.push(obj);
     else { var i=products.findIndex(function(p){ return p.id===editingId; }); if(i>=0) products[i]=obj; }
     saveProducts(); closeEdit(); renderTable();
+    if(isNew){
+      notifyTelegramNewProduct(obj).then(function(ok){ toast(ok ? 'Saved + posted to Telegram channel' : 'Saved (Telegram post failed — check bot / Render)'); }).catch(function(){ toast('Saved (Telegram notify error)'); });
+    }
   }
   function openExport(){ document.getElementById('exportCode').value='const PRODUCTS = '+JSON.stringify(products,null,2)+';'; document.getElementById('exportModal').classList.add('open'); }
   function doImport(){ try{ var a=JSON.parse(document.getElementById('importCode').value); if(!Array.isArray(a)) throw 0; products=a; saveProducts(); renderTable(); document.getElementById('importModal').classList.remove('open'); toast('Imported '+a.length); }catch(e){ alert('Invalid JSON'); } }
