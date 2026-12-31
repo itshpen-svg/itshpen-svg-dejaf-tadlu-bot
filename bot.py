@@ -41,6 +41,8 @@ if not CATEGORIES:
 PRODUCTS_BY_ID = {int(p["id"]): p for p in PRODUCTS if p.get("id") is not None}
 carts = {}
 checkout_state = {}
+# Website → bot cart handoff (token from /start=w……)
+pending_web_orders = {}  # token -> {items, totals, ...}
 sell_state = {}  # C2C: users listing items to sell
 
 # Payment on delivery only — no online payment gateway
@@ -365,19 +367,40 @@ async def start(update, context):
         if payload:
             ck = cart_key(chat_id)
             carts.setdefault(ck, {})
-            for part in payload.split("-"):
-                try:
-                    pid_str, qty_str = part.split("_")
-                    pid, qty = int(pid_str), int(qty_str)
-                except (ValueError, IndexError):
-                    skipped = True
-                    continue
-                p = PRODUCTS_BY_ID.get(pid)
-                if not p or qty <= 0 or p.get("builder"):
-                    skipped = True
-                    continue
-                carts[ck][pid] = carts[ck].get(pid, 0) + qty
-                loaded += 1
+            # A) Website token (w……) saved by /notify/website-order
+            pending = pending_web_orders.get(payload) or pending_web_orders.get(payload.lstrip())
+            if pending and isinstance(pending, dict):
+                for it in (pending.get("items") or []):
+                    try:
+                        pid = int(it.get("id"))
+                        qty = int(it.get("qty") or 1)
+                    except (TypeError, ValueError):
+                        skipped = True
+                        continue
+                    p = PRODUCTS_BY_ID.get(pid)
+                    if not p or qty <= 0 or p.get("builder"):
+                        # Still count by name-only items as skipped for catalog match
+                        skipped = True
+                        continue
+                    carts[ck][pid] = carts[ck].get(pid, 0) + qty
+                    loaded += 1
+                # one-time use
+                pending_web_orders.pop(payload, None)
+            else:
+                # B) Classic short link: id_qty-id_qty-...
+                for part in payload.split("-"):
+                    try:
+                        pid_str, qty_str = part.split("_")
+                        pid, qty = int(pid_str), int(qty_str)
+                    except (ValueError, IndexError):
+                        skipped = True
+                        continue
+                    p = PRODUCTS_BY_ID.get(pid)
+                    if not p or qty <= 0 or p.get("builder"):
+                        skipped = True
+                        continue
+                    carts[ck][pid] = carts[ck].get(pid, 0) + qty
+                    loaded += 1
 
         if loaded > 0:
             note = ""
@@ -462,7 +485,7 @@ async def photos_debug(update, context):
 
 async def cancel(update, context):
     chat_id = update.effective_chat.id
-    was_sell = sell_state.pop(chat_id, None) is not None
+    was_sell = (sell_state.pop(cart_key(chat_id), None) is not None) or (sell_state.pop(chat_id, None) is not None)
     was_checkout = checkout_state.pop(chat_id, None) is not None
     if was_sell:
         await update.message.reply_text(
@@ -644,7 +667,7 @@ async def on_button(update, context):
         return
 
     if data == "menu:sell":
-        sell_state[chat_id] = {"stage": "name"}
+        sell_state[cart_key(chat_id)] = {"stage": "name"}
         await context.bot.send_message(
             chat_id=chat_id,
             text=(
@@ -690,7 +713,7 @@ async def on_text(update, context):
             await sell_cmd(update, context)
             return
 
-        st_sell = sell_state.get(chat_id)
+        st_sell = sell_state.get(cart_key(chat_id)) or sell_state.get(chat_id)
         if st_sell:
             stage = st_sell.get("stage")
             original = (update.message.text or "").strip()
@@ -1083,13 +1106,20 @@ async def notify_new_product(request):
 
 
 async def notify_website_order(request):
-    """Website cart checkout mirror → owner/channel."""
+    """Website cart → store for /start token + message owner via bot."""
     if not check_notify_secret(request):
         return web.json_response({"ok": False, "error": "unauthorized"}, status=401, headers=cors_headers())
     try:
         data = await request.json()
     except Exception:
         return web.json_response({"ok": False, "error": "invalid json"}, status=400, headers=cors_headers())
+
+    token = (data.get("token") or data.get("order_id") or "").strip()
+    if token:
+        # Keep so /start=token can load full cart in the bot
+        pending_web_orders[token] = data
+        logger.info("Stored pending web order token=%s items=%s", token, len(data.get("items") or []))
+
     items = data.get("items") or []
     lines = []
     for it in items:
@@ -1099,22 +1129,34 @@ async def notify_website_order(request):
         )
     text = (
         "NEW ORDER (Website)\n\n"
+        + ("Order: %s\n" % (data.get("order_id") or token or "—"))
         + ("\n".join(lines) if lines else "(no items)")
-        + "\n\nSubtotal: %s\nVAT: %s\nTotal: %s"
-        % (data.get("subtotal", ""), data.get("vat", ""), data.get("total", ""))
-        + "\n\n— Dejaf Tadlu website"
+        + "\n\nSubtotal: %s\nVAT: %s\nDelivery: %s\nTotal: %s"
+        % (
+            data.get("subtotal", ""),
+            data.get("vat", ""),
+            data.get("delivery", ""),
+            data.get("total", ""),
+        )
     )
+    if data.get("zoneLabel"):
+        text += "\nZone: %s" % data.get("zoneLabel")
+    if data.get("note"):
+        text += "\nNote: %s" % data.get("note")
+    text += "\n\n— Dejaf Tadlu website"
+
     app = request.app.get("ptb")
     if not app:
         return web.json_response({"ok": False, "error": "bot not ready"}, status=503, headers=cors_headers())
+
     targets = []
-    # Website orders → owner (bot) only
     if OWNER_CHAT_ID:
         targets.append(OWNER_CHAT_ID)
     else:
-        logger.error("OWNER_CHAT_ID missing — website order not delivered")
+        logger.error("OWNER_CHAT_ID missing — website order not delivered to you")
     if ORDER_CHANNEL_ID:
         targets.append(ORDER_CHANNEL_ID)
+
     seen = set()
     for cid in targets:
         cid = normalize_chat_id(cid)
@@ -1126,45 +1168,54 @@ async def notify_website_order(request):
             logger.info("website-order → %s", cid)
         except Exception as e:
             logger.exception("website-order notify failed (%s): %s", cid, e)
-    return web.json_response({"ok": True}, headers=cors_headers())
 
-
+    return web.json_response(
+        {"ok": True, "order_id": data.get("order_id") or token, "token": token},
+        headers=cors_headers(),
+    )
 
 
 async def sell_cmd(update, context):
-    """Customer wants to sell their own item (C2C)."""
+    """Customer wants to sell their own item (C2C) — not a shop order."""
     chat_id = update.effective_chat.id
-    sell_state[chat_id] = {"stage": "name"}
+    sell_state[cart_key(chat_id)] = {"stage": "name"}
     await update.message.reply_text(
-        "📦 Sell on Dejaf Tadlu (C2C)\n\n"
-        "Have something to sell? List it here.\n"
-        "We review your request, then can post it to our Telegram channel "
-        "and help link buyers to you.\n\n"
-        "Examples: phone, clothes, furniture, electronics, homemade goods…\n\n"
+        "📦 Sell your item (C2C)\n\n"
+        "This is NOT buying from the shop.\n"
+        "You list something YOU own. We review it, then can post it on "
+        "our channel so buyers can contact you.\n\n"
+        "Examples: phone, clothes, furniture, electronics…\n\n"
         "Step 1/4 — Item name\n"
-        "Send the name (e.g. iPhone 11 64GB, Women's coat L).\n\n"
+        "Send the name (e.g. iPhone 11 64GB).\n\n"
         "Send /cancel anytime to stop.",
         reply_markup=ReplyKeyboardRemove(),
     )
 
 
 async def finish_sell_listing(update, context, chat_id):
-    st = sell_state.get(chat_id) or {}
-    name = st.get("name", "Item")
-    price = st.get("price", "—")
-    desc = st.get("desc", "")
-    contact = st.get("contact", "")
+    """C2C listing: private review to owner, public post to channel (no order)."""
+    st = sell_state.pop(cart_key(chat_id), None) or sell_state.pop(chat_id, None) or {}
+    name = (st.get("name") or "Item").strip()
+    price = (st.get("price") or "—").strip()
+    desc = (st.get("desc") or "").strip()
+    contact = (st.get("contact") or "").strip()
     user = update.effective_user
     uname = ("@" + user.username) if user and user.username else ""
     uid = user.id if user else chat_id
-    text = (
-        "📦 C2C SELL REQUEST\n\n"
+    photo = st.get("photo_file_id")
+
+    # --- Private message to YOU (owner) — full details for review ---
+    owner_text = (
+        "📦 C2C SELL REQUEST (review)\n\n"
+        "This is NOT a shop order.\n"
+        "A customer wants to sell their own item.\n\n"
         "Item: %s\n"
         "Asking price: %s\n"
         "%s"
         "Seller contact: %s\n"
-        "Telegram: %s (id %s)\n\n"
-        "Review this listing. If approved, add it in Admin or reply to the seller.\n"
+        "Telegram: %s\n"
+        "User id: %s\n\n"
+        "If you approve: reply to the seller, then add the item in Admin if it should appear on the website.\n"
         "— Dejaf Tadlu /sell"
     ) % (
         name,
@@ -1174,34 +1225,60 @@ async def finish_sell_listing(update, context, chat_id):
         uname or "—",
         uid,
     )
+
+    # --- Public channel post (buyer-facing, no internal notes) ---
+    public_text = (
+        "🛍️ For sale (C2C)\n\n"
+        "%s\n"
+        "Price: %s\n"
+        "%s"
+        "Contact seller: %s\n"
+        "%s"
+        "\nVia Dejaf Tadlu · %s"
+    ) % (
+        name,
+        price,
+        ("Details: " + desc + "\n") if desc else "",
+        contact or (uname if uname else "message the seller on Telegram"),
+        ("Telegram: " + uname + "\n") if uname else "",
+        WEBSITE_URL,
+    )
+
     app_bot = context.bot
-    photo = st.get("photo_file_id")
-    targets = []
+
+    # Owner only (private)
     if OWNER_CHAT_ID:
-        targets.append(OWNER_CHAT_ID)
+        try:
+            oid = normalize_chat_id(OWNER_CHAT_ID)
+            if photo:
+                await app_bot.send_photo(chat_id=oid, photo=photo, caption=owner_text[:1024])
+            else:
+                await app_bot.send_message(chat_id=oid, text=owner_text)
+            logger.info("C2C sell request → owner %s", oid)
+        except Exception as e:
+            logger.exception("C2C owner notify failed: %s", e)
+    else:
+        logger.error("OWNER_CHAT_ID not set — C2C sell request not delivered to you")
+
+    # Public channel
     ch = MARKET_CHANNEL_ID or DEFAULT_CHANNEL
     if ch:
-        targets.append(ch)
-    seen = set()
-    for cid in targets:
-        cid = normalize_chat_id(cid)
-        if cid is None or cid in seen:
-            continue
-        seen.add(cid)
         try:
+            cid = normalize_chat_id(ch)
             if photo:
-                await app_bot.send_photo(chat_id=cid, photo=photo, caption=text[:1024])
+                await app_bot.send_photo(chat_id=cid, photo=photo, caption=public_text[:1024])
             else:
-                await app_bot.send_message(chat_id=cid, text=text)
-            logger.info("sell listing posted to %s", cid)
+                await app_bot.send_message(chat_id=cid, text=public_text)
+            logger.info("C2C public listing → channel %s", cid)
         except Exception as e:
-            logger.exception("sell notify %s: %s", cid, e)
-    sell_state.pop(chat_id, None)
+            logger.exception("C2C channel post failed: %s", e)
+
     await update.message.reply_text(
-        "Thanks! Your sell request was sent to Dejaf Tadlu.\n"
-        "We will contact you if the item is approved.\n\n"
-        "Payment between buyer and seller is arranged after approval.\n"
-        "Use the menu to keep shopping.",
+        "Thanks! Your sell listing was submitted.\n\n"
+        "• Dejaf Tadlu will review it\n"
+        "• If approved, it can appear on the channel and you may be contacted\n"
+        "• This is not a shop purchase — you are the seller\n\n"
+        "Payment is between you and the buyer after approval.",
         reply_markup=reply_main_keyboard(),
     )
 
@@ -1209,7 +1286,7 @@ async def finish_sell_listing(update, context, chat_id):
 async def on_photo(update, context):
     """Photo during /sell flow."""
     chat_id = update.effective_chat.id
-    st = sell_state.get(chat_id)
+    st = sell_state.get(cart_key(chat_id)) or sell_state.get(chat_id)
     if not st:
         return
     if st.get("stage") != "photo":
