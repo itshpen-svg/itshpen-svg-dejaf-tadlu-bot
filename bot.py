@@ -79,7 +79,7 @@ def normalize_chat_id(cid):
     return s
 VAT_RATE = 0.15
 SHOP_NAME = "Dejaf Tadlu"
-WEBSITE_URL = os.getenv("WEBSITE_URL", "https://itshpen-svg.github.io/")
+WEBSITE_URL = os.getenv("WEBSITE_URL", "https://itshpen-svg.github.io/").rstrip("/") + "/"
 PHOTO_BASE_URL = (os.getenv("PHOTO_BASE_URL") or os.getenv("WEBSITE_URL") or "https://itshpen-svg.github.io/").rstrip("/") + "/"
 PORT = int(os.getenv("PORT", "10000"))
 
@@ -174,6 +174,36 @@ def cart_key(chat_id):
         return int(chat_id)
     except (TypeError, ValueError):
         return chat_id
+
+
+
+def is_private_chat(update):
+    """Shop + sell forms only in private chat with the bot — not in the public channel."""
+    chat = update.effective_chat
+    if not chat:
+        return False
+    return chat.type == "private"
+
+
+async def redirect_to_private(update, context, action="shop or sell"):
+    """Tell users in channel/group to open the bot in private chat."""
+    me = context.bot.username or "Tadeluonlineshoppingbot"
+    link = "https://t.me/" + me
+    sell_link = "https://t.me/%s?start=sell" % me
+    text = (
+        "Open a private chat with the bot to %s.\n\n"
+        "All details: %s\n"
+        "Sell an item: %s\n\n"
+        "This channel only shows approved listings."
+    ) % (action, link, sell_link)
+    if update.callback_query:
+        await update.callback_query.answer()
+        try:
+            await update.callback_query.message.reply_text(text)
+        except Exception:
+            await context.bot.send_message(chat_id=update.effective_chat.id, text=text)
+    elif update.message:
+        await update.message.reply_text(text)
 
 
 def cart_lines(chat_id):
@@ -360,10 +390,22 @@ async def send_cart_photo_album(context, chat_id):
 async def start(update, context):
     chat_id = update.effective_chat.id
     try:
+        if not is_private_chat(update):
+            await redirect_to_private(update, context, "start shopping or selling")
+            return
         checkout_state.pop(chat_id, None)
+        try:
+            checkout_state.pop(cart_key(chat_id), None)
+        except Exception:
+            pass
         payload = context.args[0] if context.args else None
         loaded = 0
         skipped = False
+
+        # Deep link from channel: t.me/Bot?start=sell
+        if payload and str(payload).lower() in ("sell", "c2c", "sellitem", "sell_item"):
+            await sell_cmd(update, context)
+            return
 
         if payload:
             ck = cart_key(chat_id)
@@ -561,6 +603,12 @@ async def on_button(update, context):
     chat_id = query.message.chat_id
     data = query.data or ""
     logger.info("button: %s chat=%s", data, chat_id)
+
+    # Approve/reject may be used by owner in private chat only (already checked)
+    # Shop buttons only work in private chat
+    if not is_private_chat(update) and not (data.startswith("sellok:") or data.startswith("sellno:")):
+        await redirect_to_private(update, context, "use the menu")
+        return
 
     if data == "noop":
         return
@@ -823,6 +871,18 @@ async def on_button(update, context):
 async def on_text(update, context):
     chat_id = update.effective_chat.id
     try:
+        # Public channel / groups: do not run shop or sell forms here
+        if not is_private_chat(update):
+            raw_g = (update.message.text or "")
+            t_g = norm_btn(raw_g)
+            if t_g in (
+                "sell an item", "sell", "i want to sell",
+                "browse categories", "categories", "weekly asbeza", "asbeza",
+                "view cart", "cart", "checkout", "help", "visit website", "website",
+            ) or t_g.startswith("/"):
+                await redirect_to_private(update, context, "sell or shop")
+            return
+
         raw = (update.message.text or "")
         text = norm_btn(raw)
         logger.info("text from %s: %r -> %r", chat_id, raw[:60], text[:60])
@@ -1294,8 +1354,35 @@ async def notify_website_order(request):
     )
 
 
+
+async def channelpost_cmd(update, context):
+    """Owner helper: message + button to pin in the public channel."""
+    if not is_private_chat(update):
+        return
+    me = (await context.bot.get_me()).username or "Tadeluonlineshoppingbot"
+    sell_url = "https://t.me/%s?start=sell" % me
+    text = (
+        "📦 Want to sell something? (C2C)\n\n"
+        "Tap the button below — it opens the bot in a private chat.\n"
+        "Fill your item details there.\n"
+        "After approval, your listing appears on this channel.\n\n"
+        "Bot: @%s"
+    ) % me
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("📦 Sell an item — fill details in bot", url=sell_url)]]
+    )
+    await update.message.reply_text(
+        "Copy / forward this into your channel (or post it as admin):\n\n"
+        "Button link:\n" + sell_url,
+    )
+    await update.message.reply_text(text, reply_markup=kb)
+
+
 async def sell_cmd(update, context):
-    """Seller fills details in the bot; listing is posted to the channel after submit."""
+    """Seller fills details in private chat with the bot; channel only after approval."""
+    if not is_private_chat(update):
+        await redirect_to_private(update, context, "sell an item")
+        return
     chat_id = update.effective_chat.id
     sell_state[cart_key(chat_id)] = {"stage": "name"}
     await update.message.reply_text(
@@ -1400,7 +1487,9 @@ async def finish_sell_listing(update, context, chat_id):
 
 
 async def on_photo(update, context):
-    """Photo during /sell flow."""
+    """Photo during /sell flow (private chat only)."""
+    if not is_private_chat(update):
+        return
     chat_id = update.effective_chat.id
     st = sell_state.get(cart_key(chat_id)) or sell_state.get(chat_id)
     if not st:
@@ -1479,6 +1568,7 @@ def main():
     )
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("sell", sell_cmd))
+    application.add_handler(CommandHandler("channelpost", channelpost_cmd))
     application.add_handler(CommandHandler("sellform", sellform_cmd))
     application.add_handler(CommandHandler("myid", myid))
     application.add_handler(CommandHandler("photos", photos_debug))
