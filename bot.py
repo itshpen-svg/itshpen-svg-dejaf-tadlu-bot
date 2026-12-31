@@ -402,10 +402,49 @@ async def start(update, context):
         loaded = 0
         skipped = False
 
-        # Deep link from channel: t.me/Bot?start=sell
-        if payload and str(payload).lower() in ("sell", "c2c", "sellitem", "sell_item"):
-            await sell_cmd(update, context)
-            return
+        # Deep links from channel menu buttons → private bot flows
+        if payload:
+            pl = str(payload).lower().strip()
+            if pl in ("sell", "c2c", "sellitem", "sell_item"):
+                await sell_cmd(update, context)
+                return
+            if pl in ("categories", "browse", "shop", "menu"):
+                await update.message.reply_text(
+                    "Choose a department:",
+                    reply_markup=categories_keyboard(),
+                )
+                await update.message.reply_text("Menu:", reply_markup=reply_main_keyboard())
+                return
+            if pl in ("asbeza", "weekly", "grocery"):
+                await show_grocery_asbeza(context, chat_id, edit_query=None)
+                await update.message.reply_text("Menu:", reply_markup=reply_main_keyboard())
+                return
+            if pl in ("cart", "viewcart", "basket"):
+                if not cart_lines(chat_id):
+                    await update.message.reply_text(
+                        "Your cart is empty.",
+                        reply_markup=cart_keyboard(chat_id),
+                    )
+                else:
+                    await update.message.reply_text(
+                        cart_text(chat_id),
+                        reply_markup=cart_keyboard(chat_id),
+                    )
+                await update.message.reply_text("Menu:", reply_markup=reply_main_keyboard())
+                return
+            if pl in ("checkout", "order"):
+                if not cart_lines(chat_id):
+                    await update.message.reply_text(
+                        "Your cart is empty. Add items first (Browse Categories).",
+                        reply_markup=reply_main_keyboard(),
+                    )
+                else:
+                    checkout_state[cart_key(chat_id)] = {"stage": "name"}
+                    await update.message.reply_text(
+                        "Checkout\n\nPlease send your full name.",
+                        reply_markup=ReplyKeyboardRemove(),
+                    )
+                return
 
         if payload:
             ck = cart_key(chat_id)
@@ -1356,24 +1395,28 @@ async def notify_website_order(request):
 
 
 async def channelpost_cmd(update, context):
-    """Owner helper: message + button to pin in the public channel."""
+    """Channel post: only Sell an item button → private bot form."""
     if not is_private_chat(update):
+        await update.message.reply_text("Use /channelpost in a private chat with the bot.")
         return
     me = (await context.bot.get_me()).username or "Tadeluonlineshoppingbot"
     sell_url = "https://t.me/%s?start=sell" % me
+
     text = (
         "📦 Want to sell something? (C2C)\n\n"
-        "Tap the button below — it opens the bot in a private chat.\n"
-        "Fill your item details there.\n"
-        "After approval, your listing appears on this channel.\n\n"
+        "Tap the button below.\n"
+        "It opens the bot in a private chat — fill your item details there.\n"
+        "Only approved listings are posted on this channel.\n\n"
         "Bot: @%s"
     ) % me
+
     kb = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("📦 Sell an item — fill details in bot", url=sell_url)]]
+        [[InlineKeyboardButton("📦 Sell an item — open bot", url=sell_url)]]
     )
+
     await update.message.reply_text(
-        "Copy / forward this into your channel (or post it as admin):\n\n"
-        "Button link:\n" + sell_url,
+        "Forward the next message into your channel and pin it.\n\n"
+        "Button link:\n" + sell_url
     )
     await update.message.reply_text(text, reply_markup=kb)
 
