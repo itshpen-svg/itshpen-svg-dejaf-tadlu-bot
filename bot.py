@@ -52,11 +52,27 @@ HAS_CHAPA = False
 load_dotenv()
 BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
 OWNER_CHAT_ID = (os.getenv("OWNER_CHAT_ID") or "").strip()
-# Public posts → https://t.me/etc12tell4
+# Public channel for approved posts
+# === Standard interlink: Channel <-> Bot ===
+# Public channel (approved C2C listings only):
 DEFAULT_CHANNEL = "@etc12tell4"
+CHANNEL_LINK = "https://t.me/etc12tell4"
+# Bot username WITHOUT @ (private chat for forms). Override on Render if different.
+BOT_USERNAME = (os.getenv("BOT_USERNAME") or "Tadeluonlinshoppingbot").lstrip("@")  # set on Render if different
 MARKET_CHANNEL_ID = (os.getenv("MARKET_CHANNEL_ID") or DEFAULT_CHANNEL).strip()
 # Orders go to OWNER via the bot — leave empty unless you want a second private place
 ORDER_CHANNEL_ID = (os.getenv("ORDER_CHANNEL_ID") or "").strip()
+
+def bot_private_link(start_param=None):
+    """https://t.me/BotUsername or https://t.me/BotUsername?start=sell"""
+    url = "https://t.me/" + BOT_USERNAME
+    if start_param:
+        url += "?start=" + str(start_param)
+    return url
+
+def sell_deep_link():
+    """Channel button target: opens bot private chat on the sell form."""
+    return bot_private_link("sell")
 # Shared secret for website/admin → bot notify routes (same as site BOT_NOTIFY_SECRET)
 NOTIFY_SECRET = (os.getenv("NOTIFY_SECRET") or os.getenv("BOT_NOTIFY_SECRET") or "").strip()
 
@@ -186,16 +202,15 @@ def is_private_chat(update):
 
 
 async def redirect_to_private(update, context, action="shop or sell"):
-    """Tell users in channel/group to open the bot in private chat."""
-    me = context.bot.username or "Tadeluonlineshoppingbot"
+    """Channel/group → send user to private bot chat."""
+    me = (context.bot.username or BOT_USERNAME).lstrip("@")
     link = "https://t.me/" + me
     sell_link = "https://t.me/%s?start=sell" % me
     text = (
-        "Open a private chat with the bot to %s.\n\n"
-        "All details: %s\n"
-        "Sell an item: %s\n\n"
-        "This channel only shows approved listings."
-    ) % (action, link, sell_link)
+        "To %s, open a private chat with the bot:\n%s\n\n"
+        "Sell an item (fill form in bot):\n%s\n\n"
+        "This channel (%s) only shows approved listings."
+    ) % (action, link, sell_link, CHANNEL_LINK)
     if update.callback_query:
         await update.callback_query.answer()
         try:
@@ -710,7 +725,7 @@ async def on_button(update, context):
             "%s"
             "Contact seller: %s\n"
             "%s"
-            "\nVia Dejaf Tadlu · https://t.me/etc12tell4"
+            "\nVia Dejaf Tadlu · " + CHANNEL_LINK + ""
         ) % (
             listing.get("name", "Item"),
             listing.get("price", "—"),
@@ -759,7 +774,7 @@ async def on_button(update, context):
                     text=(
                         "✅ Your listing was approved and posted on the channel!\n\n"
                         "Item: %s\n"
-                        "Channel: https://t.me/etc12tell4\n\n"
+                        "Channel: " + CHANNEL_LINK + "\n\n"
                         "Buyers may contact you using the details you provided."
                     ) % listing.get("name", "Item"),
                 )
@@ -1053,7 +1068,7 @@ async def on_text(update, context):
                 "• Visit Website — " + WEBSITE_URL + "\n\n"
                 "SELL (C2C)\n"
                 "• Sell an item or /sell — fill details in the bot\n"
-                "  After submit, listing goes to https://t.me/etc12tell4\n\n"
+                "  After submit, listing goes to " + CHANNEL_LINK + "\n\n"
                 "Payment (shop): Cash on Delivery.\n"
                 "/cancel — stop checkout or sell flow.",
                 reply_markup=reply_main_keyboard(),
@@ -1243,7 +1258,7 @@ async def finish_checkout(update, context, chat_id):
 
 
 async def post_to_channel(bot, text, photo_url=None):
-    """Public posts (new products from Admin, etc.) → https://t.me/etc12tell4 only."""
+    """Public posts (new products from Admin, etc.) → channel only."""
     ch = MARKET_CHANNEL_ID or DEFAULT_CHANNEL
     chat_id = normalize_chat_id(ch)
     if chat_id is None:
@@ -1395,30 +1410,43 @@ async def notify_website_order(request):
 
 
 async def channelpost_cmd(update, context):
-    """Channel post: only Sell an item button → private bot form."""
-    if not is_private_chat(update):
-        await update.message.reply_text("Use /channelpost in a private chat with the bot.")
+    """
+    Standard channel <-> bot interlink post.
+    Pin this on https://t.me/etc12tell4 — button opens private bot sell form.
+    """
+    if update.effective_chat and update.effective_chat.type != "private":
+        await update.message.reply_text("Run /channelpost in a private chat with the bot.")
         return
-    me = (await context.bot.get_me()).username or "Tadeluonlineshoppingbot"
+
+    me = BOT_USERNAME
+    try:
+        me = ((await context.bot.get_me()).username or BOT_USERNAME).lstrip("@")
+    except Exception:
+        pass
     sell_url = "https://t.me/%s?start=sell" % me
 
-    text = (
-        "📦 Want to sell something? (C2C)\n\n"
-        "Tap the button below.\n"
-        "It opens the bot in a private chat — fill your item details there.\n"
-        "Only approved listings are posted on this channel.\n\n"
+    # Message to pin ON THE CHANNEL
+    channel_text = (
+        "📦 Sell on Dejaf Tadlu (C2C)\n\n"
+        "1. Tap the button below\n"
+        "2. You open the bot in a private chat\n"
+        "3. Fill: name → price → description → photo → contact\n"
+        "4. We review — only approved items are posted here\n\n"
+        "Channel: " + CHANNEL_LINK + "\n"
         "Bot: @%s"
     ) % me
 
     kb = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("📦 Sell an item — open bot", url=sell_url)]]
+        [[InlineKeyboardButton("📦 Sell an item", url=sell_url)]]
     )
 
     await update.message.reply_text(
-        "Forward the next message into your channel and pin it.\n\n"
-        "Button link:\n" + sell_url
+        "✅ Channel interlink ready.\n\n"
+        "1) Forward the NEXT message into " + CHANNEL_LINK + "\n"
+        "2) Pin it on the channel\n\n"
+        "Deep link (for manual button):\n" + sell_url
     )
-    await update.message.reply_text(text, reply_markup=kb)
+    await update.message.reply_text(channel_text, reply_markup=kb)
 
 
 async def sell_cmd(update, context):
@@ -1433,7 +1461,7 @@ async def sell_cmd(update, context):
         "Fill your details HERE in this chat (not on the channel).\n"
         "Steps: name → price → description → photo → contact.\n"
         "When finished, the owner reviews it. Only approved items are posted to:\n"
-        "https://t.me/etc12tell4\n\n"
+        + CHANNEL_LINK + "\n\n"
         "Step 1/4 — Item name\n"
         "Send the name (e.g. iPhone 11 64GB).\n\n"
         "Send /cancel anytime to stop.",
@@ -1479,7 +1507,7 @@ async def finish_sell_listing(update, context, chat_id):
         "%s"
         "Contact: %s\n"
         "Telegram: %s (id %s)\n\n"
-        "If you Approve → post goes to https://t.me/etc12tell4\n"
+        "If you Approve → post goes to " + CHANNEL_LINK + "\n"
         "If you Reject → seller is told, nothing is posted on the channel.\n"
         "— Dejaf Tadlu"
     ) % (
@@ -1523,7 +1551,7 @@ async def finish_sell_listing(update, context, chat_id):
         "Thanks! Your listing was submitted for review.\n\n"
         "Listing ID: " + listing_id + "\n"
         "Dejaf Tadlu will check it. If approved, it will appear on:\n"
-        "https://t.me/etc12tell4\n\n"
+        "" + CHANNEL_LINK + "\n\n"
         "You will get a message when it is approved or rejected.",
         reply_markup=reply_main_keyboard(),
     )
@@ -1628,7 +1656,8 @@ def main():
     if n_photos == 0:
         logger.warning("No photos/*.jpg found — Telegram will not show product images")
     logger.info("Catalog: %s products, categories=%s", len(PRODUCTS), CATEGORIES)
-    logger.info("All posts → channel %r (https://t.me/etc12tell4) | NOTIFY_SECRET set=%s", MARKET_CHANNEL_ID or DEFAULT_CHANNEL, bool(NOTIFY_SECRET))
+    logger.info("Channel %s | Bot @%s | NOTIFY_SECRET=%s", CHANNEL_LINK, BOT_USERNAME, bool(NOTIFY_SECRET))
+    logger.info("INTERLINK channel=%s bot=@%s sell=%s", CHANNEL_LINK, BOT_USERNAME, sell_deep_link())
     logger.info("Starting bot (polling)...")
     application.run_polling(
         allowed_updates=Update.ALL_TYPES,
