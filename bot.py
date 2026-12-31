@@ -43,6 +43,7 @@ carts = {}
 checkout_state = {}
 # Website → bot cart handoff (token from /start=w……)
 pending_web_orders = {}  # token -> {items, totals, ...}
+pending_sell_listings = {}  # listing_id -> sell data awaiting owner approval
 sell_state = {}  # C2C: users listing items to sell
 
 # Payment on delivery only — no online payment gateway
@@ -563,6 +564,122 @@ async def on_button(update, context):
 
     if data == "noop":
         return
+
+
+    # C2C approve / reject (owner only) — channel gets posts only when approved
+    if data.startswith("sellok:") or data.startswith("sellno:"):
+        listing_id = data.split(":", 1)[1].strip()
+        owner_id = normalize_chat_id(OWNER_CHAT_ID) if OWNER_CHAT_ID else None
+        if owner_id is not None and cart_key(chat_id) != cart_key(owner_id) and str(chat_id) != str(owner_id):
+            await query.answer("Only the shop owner can approve listings.", show_alert=True)
+            return
+        listing = pending_sell_listings.get(listing_id)
+        if not listing:
+            await query.answer("Listing not found or already handled.", show_alert=True)
+            try:
+                await query.edit_message_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+            return
+
+        if data.startswith("sellno:"):
+            pending_sell_listings.pop(listing_id, None)
+            await query.answer("Rejected")
+            try:
+                await query.edit_message_caption(caption=(query.message.caption or "") + "\n\n❌ REJECTED") if query.message.caption else None
+            except Exception:
+                pass
+            try:
+                if query.message.text:
+                    await query.edit_message_text(query.message.text + "\n\n❌ REJECTED")
+                elif query.message.caption:
+                    await query.edit_message_caption(caption=query.message.caption + "\n\n❌ REJECTED", reply_markup=None)
+            except Exception:
+                try:
+                    await query.edit_message_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+            seller = listing.get("seller_chat_id")
+            if seller:
+                try:
+                    await context.bot.send_message(
+                        chat_id=seller,
+                        text=(
+                            "Your C2C listing was not approved.\n"
+                            "Item: %s\n"
+                            "You can try again with /sell or Sell an item."
+                        ) % listing.get("name", "Item"),
+                    )
+                except Exception:
+                    pass
+            return
+
+        # Approve → post to public channel only
+        pending_sell_listings.pop(listing_id, None)
+        public_text = (
+            "🛍️ For sale (C2C) · approved\n\n"
+            "%s\n"
+            "Price: %s\n"
+            "%s"
+            "Contact seller: %s\n"
+            "%s"
+            "\nVia Dejaf Tadlu · https://t.me/etc12tell4"
+        ) % (
+            listing.get("name", "Item"),
+            listing.get("price", "—"),
+            ("Details: " + listing["desc"] + "\n") if listing.get("desc") else "",
+            listing.get("contact") or listing.get("uname") or "contact via Telegram",
+            ("Telegram: " + listing["uname"] + "\n") if listing.get("uname") else "",
+        )
+        ch = MARKET_CHANNEL_ID or DEFAULT_CHANNEL
+        posted = False
+        if ch:
+            try:
+                cid = normalize_chat_id(ch)
+                photo = listing.get("photo_file_id")
+                if photo:
+                    await context.bot.send_photo(chat_id=cid, photo=photo, caption=public_text[:1024])
+                else:
+                    await context.bot.send_message(chat_id=cid, text=public_text)
+                posted = True
+                logger.info("Approved C2C %s posted to channel %s", listing_id, cid)
+            except Exception as e:
+                logger.exception("Failed to post approved listing: %s", e)
+                await query.answer("Failed to post to channel. Check bot is channel admin.", show_alert=True)
+                return
+        await query.answer("Approved & posted to channel" if posted else "Approved")
+        try:
+            if query.message.caption:
+                await query.edit_message_caption(
+                    caption=query.message.caption + "\n\n✅ APPROVED → channel",
+                    reply_markup=None,
+                )
+            elif query.message.text:
+                await query.edit_message_text(
+                    query.message.text + "\n\n✅ APPROVED → channel",
+                    reply_markup=None,
+                )
+        except Exception:
+            try:
+                await query.edit_message_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+        seller = listing.get("seller_chat_id")
+        if seller:
+            try:
+                await context.bot.send_message(
+                    chat_id=seller,
+                    text=(
+                        "✅ Your listing was approved and posted on the channel!\n\n"
+                        "Item: %s\n"
+                        "Channel: https://t.me/etc12tell4\n\n"
+                        "Buyers may contact you using the details you provided."
+                    ) % listing.get("name", "Item"),
+                )
+            except Exception:
+                pass
+        return
+
 
     if data == "menu:main":
         await safe_edit(
@@ -1185,7 +1302,7 @@ async def sell_cmd(update, context):
         "📦 Sell your item (C2C)\n\n"
         "Fill your details HERE in this chat (not on the channel).\n"
         "Steps: name → price → description → photo → contact.\n"
-        "When finished, the bot posts your listing to:\n"
+        "When finished, the owner reviews it. Only approved items are posted to:\n"
         "https://t.me/etc12tell4\n\n"
         "Step 1/4 — Item name\n"
         "Send the name (e.g. iPhone 11 64GB).\n\n"
@@ -1200,7 +1317,8 @@ async def sellform_cmd(update, context):
 
 
 async def finish_sell_listing(update, context, chat_id):
-    """C2C listing: private review to owner, public post to channel (no order)."""
+    """Seller finished form → notify OWNER only. Channel post only after approve."""
+    import uuid as _uuid
     st = sell_state.pop(cart_key(chat_id), None) or sell_state.pop(chat_id, None) or {}
     name = (st.get("name") or "Item").strip()
     price = (st.get("price") or "—").strip()
@@ -1210,21 +1328,32 @@ async def finish_sell_listing(update, context, chat_id):
     uname = ("@" + user.username) if user and user.username else ""
     uid = user.id if user else chat_id
     photo = st.get("photo_file_id")
+    listing_id = "S" + _uuid.uuid4().hex[:8].upper()
 
-    # --- Private message to YOU (owner) — full details for review ---
+    pending_sell_listings[listing_id] = {
+        "name": name,
+        "price": price,
+        "desc": desc,
+        "contact": contact,
+        "uname": uname,
+        "uid": uid,
+        "seller_chat_id": chat_id,
+        "photo_file_id": photo,
+    }
+
     owner_text = (
-        "📦 C2C SELL REQUEST (review)\n\n"
-        "This is NOT a shop order.\n"
-        "A customer wants to sell their own item.\n\n"
+        "📦 C2C SELL REQUEST — needs your approval\n\n"
+        "Listing ID: %s\n"
         "Item: %s\n"
-        "Asking price: %s\n"
+        "Price: %s\n"
         "%s"
-        "Seller contact: %s\n"
-        "Telegram: %s\n"
-        "User id: %s\n\n"
-        "If you approve: reply to the seller, then add the item in Admin if it should appear on the website.\n"
-        "— Dejaf Tadlu /sell"
+        "Contact: %s\n"
+        "Telegram: %s (id %s)\n\n"
+        "If you Approve → post goes to https://t.me/etc12tell4\n"
+        "If you Reject → seller is told, nothing is posted on the channel.\n"
+        "— Dejaf Tadlu"
     ) % (
+        listing_id,
         name,
         price,
         ("Details: " + desc + "\n") if desc else "",
@@ -1233,59 +1362,39 @@ async def finish_sell_listing(update, context, chat_id):
         uid,
     )
 
-    # --- Public channel post (buyer-facing, no internal notes) ---
-    public_text = (
-        "🛍️ For sale (C2C)\n\n"
-        "%s\n"
-        "Price: %s\n"
-        "%s"
-        "Contact seller: %s\n"
-        "%s"
-        "\nVia Dejaf Tadlu · %s"
-    ) % (
-        name,
-        price,
-        ("Details: " + desc + "\n") if desc else "",
-        contact or (uname if uname else "message the seller on Telegram"),
-        ("Telegram: " + uname + "\n") if uname else "",
-        WEBSITE_URL,
+    approve_kb = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ Approve → channel", callback_data="sellok:" + listing_id),
+                InlineKeyboardButton("❌ Reject", callback_data="sellno:" + listing_id),
+            ]
+        ]
     )
 
-    app_bot = context.bot
-
-    # Owner only (private)
     if OWNER_CHAT_ID:
         try:
             oid = normalize_chat_id(OWNER_CHAT_ID)
             if photo:
-                await app_bot.send_photo(chat_id=oid, photo=photo, caption=owner_text[:1024])
+                await context.bot.send_photo(
+                    chat_id=oid, photo=photo, caption=owner_text[:1024], reply_markup=approve_kb
+                )
             else:
-                await app_bot.send_message(chat_id=oid, text=owner_text)
-            logger.info("C2C sell request → owner %s", oid)
+                await context.bot.send_message(
+                    chat_id=oid, text=owner_text, reply_markup=approve_kb
+                )
+            logger.info("C2C request %s → owner for approval", listing_id)
         except Exception as e:
             logger.exception("C2C owner notify failed: %s", e)
     else:
-        logger.error("OWNER_CHAT_ID not set — C2C sell request not delivered to you")
+        logger.error("OWNER_CHAT_ID not set — cannot approve C2C listings")
 
-    # Public channel
-    ch = MARKET_CHANNEL_ID or DEFAULT_CHANNEL
-    if ch:
-        try:
-            cid = normalize_chat_id(ch)
-            if photo:
-                await app_bot.send_photo(chat_id=cid, photo=photo, caption=public_text[:1024])
-            else:
-                await app_bot.send_message(chat_id=cid, text=public_text)
-            logger.info("C2C public listing → channel %s", cid)
-        except Exception as e:
-            logger.exception("C2C channel post failed: %s", e)
-
+    # Do NOT post to public channel here — only after Approve
     await update.message.reply_text(
-        "Thanks! Your sell listing was submitted.\n\n"
-        "• Dejaf Tadlu will review it\n"
-        "• If approved, it can appear on the channel and you may be contacted\n"
-        "• This is not a shop purchase — you are the seller\n\n"
-        "Payment is between you and the buyer after approval.",
+        "Thanks! Your listing was submitted for review.\n\n"
+        "Listing ID: " + listing_id + "\n"
+        "Dejaf Tadlu will check it. If approved, it will appear on:\n"
+        "https://t.me/etc12tell4\n\n"
+        "You will get a message when it is approved or rejected.",
         reply_markup=reply_main_keyboard(),
     )
 
