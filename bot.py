@@ -196,25 +196,30 @@ def cart_key(chat_id):
 
 
 def channel_menu_keyboard(bot_username=None):
-    """Buttons on the CHANNEL for all members.
-    Sell an item → https://t.me/BOT?start=sell (private form only).
-    Approved goods are posted on the channel after review.
+    """Channel menu for all members.
+
+    - Browse / Asbeza / Cart / Checkout / Website → open the WEBSITE (not the bot)
+    - Sell an item → private bot only: https://t.me/BOT?start=sell
+    - Approved C2C listings are posted on the channel by the bot after you approve
     """
     me = (bot_username or "Tadeluonlineshoppingbot").lstrip("@")
-    base = "https://t.me/%s?start=" % me
-    web = (WEBSITE_URL or "").rstrip("/") or ("https://t.me/" + me)
+    web = (WEBSITE_URL or "").rstrip("/")
+    if not web:
+        web = "https://itshpen-svg.github.io"
+    # Deep links on the static shop (hashes work on single-page index)
+    browse = web + "/#catalog"
+    asbeza = web + "/#packagesStrip"
+    cart = web + "/#cart"
+    checkout = web + "/#cart"
+    sell = "https://t.me/%s?start=sell" % me
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("Browse categories", url=base + "categories")],
-            [InlineKeyboardButton("Weekly Asbeza", url=base + "asbeza")],
-            [InlineKeyboardButton("View cart", url=base + "cart")],
-            [InlineKeyboardButton("Checkout", url=base + "checkout")],
+            [InlineKeyboardButton("Browse categories", url=browse)],
+            [InlineKeyboardButton("Weekly Asbeza", url=asbeza)],
+            [InlineKeyboardButton("View cart", url=cart)],
+            [InlineKeyboardButton("Checkout", url=checkout)],
             [InlineKeyboardButton("Visit our website", url=web)],
-            [InlineKeyboardButton("Open bot chat", url="https://t.me/" + me)],
-            [InlineKeyboardButton(
-                "Sell an item",
-                url="https://t.me/%s?start=sell" % me,
-            )],
+            [InlineKeyboardButton("Sell an item", url=sell)],
         ]
     )
 
@@ -222,15 +227,12 @@ def channel_menu_keyboard(bot_username=None):
 def channel_menu_text():
     return (
         "Dejaf Tadlu — channel menu\n\n"
-        "• Browse categories\n"
-        "• Weekly Asbeza\n"
-        "• View cart\n"
-        "• Checkout\n"
-        "• Visit our website\n"
-        "• Open bot chat\n\n"
-        "Sell an item uses the bot link (form only in private chat):\n"
+        "Browse categories · Weekly Asbeza · View cart · Checkout\n"
+        "→ open on the website\n\n"
+        "Visit our website → online shop\n\n"
+        "Sell an item → bot only (fill form in private chat)\n"
         "https://t.me/Tadeluonlineshoppingbot?start=sell\n\n"
-        "Approved goods are posted on this channel."
+        "Approved seller goods are posted on this channel."
     )
 
 
