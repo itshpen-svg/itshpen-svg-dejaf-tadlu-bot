@@ -194,34 +194,43 @@ def cart_key(chat_id):
 
 
 
+
 def channel_menu_keyboard(bot_username=None):
-    """URL buttons for channel/group — same actions as private bot menu."""
+    """Buttons on the CHANNEL for all members.
+    Sell an item → https://t.me/BOT?start=sell (private form only).
+    Approved goods are posted on the channel after review.
+    """
     me = (bot_username or "Tadeluonlineshoppingbot").lstrip("@")
     base = "https://t.me/%s?start=" % me
-    web = (WEBSITE_URL or "https://itshpen-svg.github.io/").rstrip("/")
+    web = (WEBSITE_URL or "").rstrip("/") or ("https://t.me/" + me)
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("🛍 Browse Categories", url=base + "categories")],
-            [InlineKeyboardButton("🥬 Weekly Asbeza", url=base + "asbeza")],
-            [
-                InlineKeyboardButton("🛒 View Cart", url=base + "cart"),
-                InlineKeyboardButton("✅ Checkout", url=base + "checkout"),
-            ],
-            [InlineKeyboardButton("📦 Sell an item (C2C)", url=base + "sell")],
-            [InlineKeyboardButton("🌐 Visit Our Website", url=web)],
-            [InlineKeyboardButton("🤖 Open bot chat", url="https://t.me/" + me)],
+            [InlineKeyboardButton("Browse categories", url=base + "categories")],
+            [InlineKeyboardButton("Weekly Asbeza", url=base + "asbeza")],
+            [InlineKeyboardButton("View cart", url=base + "cart")],
+            [InlineKeyboardButton("Checkout", url=base + "checkout")],
+            [InlineKeyboardButton("Visit our website", url=web)],
+            [InlineKeyboardButton("Open bot chat", url="https://t.me/" + me)],
+            [InlineKeyboardButton(
+                "Sell an item",
+                url="https://t.me/%s?start=sell" % me,
+            )],
         ]
     )
 
 
 def channel_menu_text():
     return (
-        "🛍️ Dejaf Tadlu — menu for everyone\n\n"
-        "Tap a button below:\n"
-        "• Browse / Asbeza / Cart / Checkout → opens the bot\n"
-        "• Sell an item → opens the bot (fill details in private chat only)\n"
-        "• Website → online shop\n\n"
-        "This channel only shows approved C2C listings after review."
+        "Dejaf Tadlu — channel menu\n\n"
+        "• Browse categories\n"
+        "• Weekly Asbeza\n"
+        "• View cart\n"
+        "• Checkout\n"
+        "• Visit our website\n"
+        "• Open bot chat\n\n"
+        "Sell an item uses the bot link (form only in private chat):\n"
+        "https://t.me/Tadeluonlineshoppingbot?start=sell\n\n"
+        "Approved goods are posted on this channel."
     )
 
 
