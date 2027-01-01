@@ -1308,6 +1308,80 @@ async def finish_checkout(update, context, chat_id):
 
 
 
+
+def format_channel_product_caption(product):
+    """Photo caption for channel: name, price, details, website."""
+    name = product.get("name") or "Item"
+    cat = product.get("cat") or ""
+    desc = (product.get("desc") or "")[:280]
+    price = product.get("sale") if product.get("sale") is not None else product.get("price")
+    try:
+        price_s = "ETB %s" % price if price is not None else ""
+        if product.get("sale") is not None and product.get("price") is not None:
+            price_s = "ETB %s (was %s)" % (product.get("sale"), product.get("price"))
+    except Exception:
+        price_s = ""
+    link = (WEBSITE_URL or "").rstrip("/")
+    parts = ["🛍 " + str(name)]
+    if cat:
+        parts.append(str(cat))
+    if price_s:
+        parts.append(price_s)
+    if desc:
+        parts.append("")
+        parts.append(desc)
+    if link:
+        parts.append("")
+        parts.append("🛒 " + link)
+    parts.append("— Dejaf Tadlu")
+    return "\n".join(parts)[:1024]
+
+
+async def post_product_to_channel(bot, product):
+    """Post one website/catalog product (photo + details) to the public channel."""
+    ch = MARKET_CHANNEL_ID or DEFAULT_CHANNEL
+    chat_id = normalize_chat_id(ch)
+    if chat_id is None:
+        return False
+    caption = format_channel_product_caption(product)
+    raw = (product.get("photo") or product.get("img") or "").strip()
+    try:
+        # 1) Public URL
+        if raw and (raw.startswith("http://") or raw.startswith("https://")):
+            await bot.send_photo(chat_id=chat_id, photo=raw, caption=caption)
+            return True
+        # 2) Local photos/ folder on Render
+        path = resolve_photo(raw) if raw else None
+        if path and path.is_file():
+            with open(path, "rb") as f:
+                await bot.send_photo(chat_id=chat_id, photo=f, caption=caption)
+            return True
+        # 3) Build URL from PHOTO_BASE_URL + relative path
+        if raw:
+            url = PHOTO_BASE_URL.rstrip("/") + "/" + raw.lstrip("/")
+            # common layout: photos/1.jpg on GitHub pages
+            if not raw.startswith("photos/"):
+                url2 = PHOTO_BASE_URL.rstrip("/") + "/photos/" + Path(raw).name
+            else:
+                url2 = url
+            try:
+                await bot.send_photo(chat_id=chat_id, photo=url2, caption=caption)
+                return True
+            except Exception:
+                await bot.send_photo(chat_id=chat_id, photo=url, caption=caption)
+                return True
+        # No photo — text only
+        await bot.send_message(chat_id=chat_id, text=caption)
+        return True
+    except Exception as e:
+        logger.exception("post_product_to_channel id=%s: %s", product.get("id"), e)
+        try:
+            await bot.send_message(chat_id=chat_id, text=caption)
+            return True
+        except Exception:
+            return False
+
+
 async def post_to_channel(bot, text, photo_url=None):
     """Public posts (new products from Admin, etc.) → channel only."""
     ch = MARKET_CHANNEL_ID or DEFAULT_CHANNEL
@@ -1370,13 +1444,12 @@ async def notify_new_product(request):
     except Exception:
         price_line = str(price or "")
     text = (
-        "🆕 New on Dejaf Tadlu\n\n"
-        + name
+        "🛍 " + name
         + (("\n" + cat) if cat else "")
         + (("\n" + price_line) if price_line else "")
-        + (("\n\n" + desc[:300]) if desc else "")
+        + (("\n\n" + desc[:280]) if desc else "")
         + (("\n\n🛒 " + link) if link else "")
-        + "\n\n— Posted from Admin"
+        + "\n— Dejaf Tadlu"
     )
     # Resolve relative photo paths to GitHub raw if needed
     photo_url = img
@@ -1458,6 +1531,77 @@ async def notify_website_order(request):
         headers=cors_headers(),
     )
 
+
+
+
+async def postall_cmd(update, context):
+    """Owner: post ALL catalog products (photo + details) to the Telegram channel."""
+    if not is_private_chat(update):
+        return
+    chat_id = update.effective_chat.id
+    owner = normalize_chat_id(OWNER_CHAT_ID) if OWNER_CHAT_ID else None
+    if owner is not None and cart_key(chat_id) != cart_key(owner) and str(chat_id) != str(owner):
+        await update.message.reply_text("Only the shop owner can run /postall.")
+        return
+    items = [p for p in PRODUCTS if not p.get("builder")]
+    await update.message.reply_text(
+        "Posting %s products to the channel (photo + details)…\nThis may take a few minutes."
+        % len(items)
+    )
+    ok = 0
+    fail = 0
+    import asyncio
+    for p in items:
+        try:
+            if await post_product_to_channel(context.bot, p):
+                ok += 1
+            else:
+                fail += 1
+        except Exception:
+            fail += 1
+        await asyncio.sleep(0.4)  # avoid Telegram flood limits
+    await update.message.reply_text(
+        "Done.\nPosted: %s\nFailed: %s\nChannel: https://t.me/etc12tell4" % (ok, fail)
+    )
+
+
+async def postcat_cmd(update, context):
+    """Owner: /postcat Coffee — post one category to the channel."""
+    if not is_private_chat(update):
+        return
+    chat_id = update.effective_chat.id
+    owner = normalize_chat_id(OWNER_CHAT_ID) if OWNER_CHAT_ID else None
+    if owner is not None and cart_key(chat_id) != cart_key(owner) and str(chat_id) != str(owner):
+        await update.message.reply_text("Only the shop owner can run /postcat.")
+        return
+    if not context.args:
+        cats = sorted({p.get("cat") for p in PRODUCTS if p.get("cat")})
+        await update.message.reply_text(
+            "Usage: /postcat CategoryName\n\nCategories:\n" + "\n".join(cats[:40])
+        )
+        return
+    want = " ".join(context.args).strip().lower()
+    items = [
+        p for p in PRODUCTS
+        if not p.get("builder") and (p.get("cat") or "").lower() == want
+    ]
+    if not items:
+        # partial match
+        items = [
+            p for p in PRODUCTS
+            if not p.get("builder") and want in (p.get("cat") or "").lower()
+        ]
+    if not items:
+        await update.message.reply_text("No products in that category.")
+        return
+    await update.message.reply_text("Posting %s items…" % len(items))
+    import asyncio
+    ok = 0
+    for p in items:
+        if await post_product_to_channel(context.bot, p):
+            ok += 1
+        await asyncio.sleep(0.4)
+    await update.message.reply_text("Posted %s / %s to the channel." % (ok, len(items)))
 
 
 async def channelpost_cmd(update, context):
@@ -1683,6 +1827,8 @@ def main():
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("sell", sell_cmd))
     application.add_handler(CommandHandler("channelpost", channelpost_cmd))
+    application.add_handler(CommandHandler("postall", postall_cmd))
+    application.add_handler(CommandHandler("postcat", postcat_cmd))
     application.add_handler(CommandHandler("sellform", sellform_cmd))
     application.add_handler(CommandHandler("myid", myid))
     application.add_handler(CommandHandler("photos", photos_debug))
