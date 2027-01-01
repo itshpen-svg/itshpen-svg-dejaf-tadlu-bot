@@ -1,5 +1,5 @@
 """
-Dejaf Tadlu -[t.me/etc12tell4](https://t.me/etc12tell4) - Telegram Ordering - Bot https://t.me/Tadeluonlinshoppingbot
+Dejaf Tadlu - Telegram Ordering Bot
 Browse catalog, cart, checkout. Order summary goes to shop owner.
 """
 
@@ -193,6 +193,38 @@ def cart_key(chat_id):
 
 
 
+
+def channel_menu_keyboard(bot_username=None):
+    """URL buttons for channel/group — same actions as private bot menu."""
+    me = (bot_username or "Tadeluonlineshoppingbot").lstrip("@")
+    base = "https://t.me/%s?start=" % me
+    web = (WEBSITE_URL or "https://itshpen-svg.github.io/").rstrip("/")
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("🛍 Browse Categories", url=base + "categories")],
+            [InlineKeyboardButton("🥬 Weekly Asbeza", url=base + "asbeza")],
+            [
+                InlineKeyboardButton("🛒 View Cart", url=base + "cart"),
+                InlineKeyboardButton("✅ Checkout", url=base + "checkout"),
+            ],
+            [InlineKeyboardButton("📦 Sell an item (C2C)", url=base + "sell")],
+            [InlineKeyboardButton("🌐 Visit Our Website", url=web)],
+            [InlineKeyboardButton("🤖 Open bot chat", url="https://t.me/" + me)],
+        ]
+    )
+
+
+def channel_menu_text():
+    return (
+        "🛍️ Dejaf Tadlu — menu for everyone\n\n"
+        "Tap a button below:\n"
+        "• Browse / Asbeza / Cart / Checkout → opens the bot\n"
+        "• Sell an item → opens the bot (fill details in private chat only)\n"
+        "• Website → online shop\n\n"
+        "This channel only shows approved C2C listings after review."
+    )
+
+
 def is_private_chat(update):
     """Shop + sell forms only in private chat with the bot — not in the public channel."""
     chat = update.effective_chat
@@ -202,23 +234,23 @@ def is_private_chat(update):
 
 
 async def redirect_to_private(update, context, action="shop or sell"):
-    """Channel/group → send user to private bot chat."""
-    me = (context.bot.username or BOT_USERNAME).lstrip("@")
-    link = "https://t.me/" + me
-    sell_link = "https://t.me/%s?start=sell" % me
-    text = (
-        "To %s, open a private chat with the bot:\n%s\n\n"
-        "Sell an item (fill form in bot):\n%s\n\n"
-        "This channel (%s) only shows approved listings."
-    ) % (action, link, sell_link, CHANNEL_LINK)
+    """Channel/group: show full menu buttons. Sell form only in private bot."""
+    me = (context.bot.username or "Tadeluonlineshoppingbot").lstrip("@")
+    text = channel_menu_text()
+    kb = channel_menu_keyboard(me)
+    chat_id = update.effective_chat.id if update.effective_chat else None
     if update.callback_query:
-        await update.callback_query.answer()
         try:
-            await update.callback_query.message.reply_text(text)
+            await update.callback_query.answer()
         except Exception:
-            await context.bot.send_message(chat_id=update.effective_chat.id, text=text)
+            pass
+        try:
+            await update.callback_query.message.reply_text(text, reply_markup=kb)
+        except Exception:
+            if chat_id:
+                await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=kb)
     elif update.message:
-        await update.message.reply_text(text)
+        await update.message.reply_text(text, reply_markup=kb)
 
 
 def cart_lines(chat_id):
@@ -1418,62 +1450,35 @@ async def notify_website_order(request):
 
 
 async def channelpost_cmd(update, context):
-    """Owner: post full menu buttons into the public channel (URL deep links)."""
+    """Post full button menu to the public channel for all members."""
     if not is_private_chat(update):
+        await update.message.reply_text("Run /channelpost in a private chat with the bot.")
         return
     me = (await context.bot.get_me()).username or "Tadeluonlineshoppingbot"
-    base = "https://t.me/%s?start=" % me
-    web = (WEBSITE_URL or "https://itshpen-svg.github.io/").rstrip("/")
+    text = channel_menu_text()
+    kb = channel_menu_keyboard(me)
 
-    # Full menu — same actions as the bot, but opens private chat with the bot
-    text = (
-        "🛍️ Dejaf Tadlu — shop & sell\n\n"
-        "Tap a button:\n"
-        "• Browse / Asbeza / Cart / Checkout → opens the bot (private chat)\n"
-        "• Sell an item → fill details in the bot (approved posts appear here)\n"
-        "• Website → online shop\n\n"
-        "Channel: https://t.me/etc12tell4"
-    )
-    kb = InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("🛍 Browse Categories", url=base + "categories")],
-            [InlineKeyboardButton("🥬 Weekly Asbeza", url=base + "asbeza")],
-            [
-                InlineKeyboardButton("🛒 View Cart", url=base + "cart"),
-                InlineKeyboardButton("✅ Checkout", url=base + "checkout"),
-            ],
-            [InlineKeyboardButton("📦 Sell an item (C2C)", url=base + "sell")],
-            [InlineKeyboardButton("🌐 Visit Our Website", url=web)],
-            [InlineKeyboardButton("🤖 Open bot", url="https://t.me/" + me)],
-        ]
-    )
-
-    # Send to owner for preview
-    await update.message.reply_text(
-        "Preview — forward the next message into your channel "
-        "(or use the bot as channel admin to post it):\n\n"
-        "Links:\n"
-        "Categories: " + base + "categories\n"
-        "Asbeza: " + base + "asbeza\n"
-        "Cart: " + base + "cart\n"
-        "Sell: " + base + "sell\n"
-        "Web: " + web,
-    )
+    await update.message.reply_text("Preview (same post goes to the channel):")
     await update.message.reply_text(text, reply_markup=kb)
 
-    # Try to post directly to the market channel if bot is admin
-    ch = MARKET_CHANNEL_ID or DEFAULT_CHANNEL
-    if ch:
-        try:
-            cid = normalize_chat_id(ch)
-            await context.bot.send_message(chat_id=cid, text=text, reply_markup=kb)
-            await update.message.reply_text("✅ Also posted to the channel.")
-        except Exception as e:
-            logger.warning("Could not auto-post menu to channel: %s", e)
-            await update.message.reply_text(
-                "Could not post to channel automatically. "
-                "Forward the preview message above into the channel as admin."
-            )
+    ch = MARKET_CHANNEL_ID or DEFAULT_CHANNEL or "@etc12tell4"
+    try:
+        cid = normalize_chat_id(ch)
+        await context.bot.send_message(chat_id=cid, text=text, reply_markup=kb)
+        await update.message.reply_text(
+            "✅ Menu with all buttons posted to the channel.\n"
+            "Pin that message in the channel so members always see it.\n\n"
+            "Sell an item opens the private bot — form is never filled on the channel."
+        )
+    except Exception as e:
+        logger.exception("channelpost failed: %s", e)
+        await update.message.reply_text(
+            "Could not post to channel: %s\n\n"
+            "1) Add the bot as channel admin (Post messages)\n"
+            "2) Set MARKET_CHANNEL_ID=@etc12tell4 on Render\n"
+            "3) Forward the preview message above into the channel yourself"
+            % e
+        )
 
 
 async def sell_cmd(update, context):
