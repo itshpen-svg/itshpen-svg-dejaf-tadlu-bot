@@ -460,6 +460,14 @@ async def start(update, context):
                         reply_markup=ReplyKeyboardRemove(),
                     )
                 return
+            if pl in ("website", "web", "site"):
+                await update.message.reply_text(
+                    "Our website:\n" + WEBSITE_URL,
+                    reply_markup=InlineKeyboardMarkup(
+                        [[InlineKeyboardButton("Open website", url=WEBSITE_URL.rstrip("/"))]]
+                    ),
+                )
+                return
 
         if payload:
             ck = cart_key(chat_id)
@@ -1410,43 +1418,62 @@ async def notify_website_order(request):
 
 
 async def channelpost_cmd(update, context):
-    """
-    Standard channel <-> bot interlink post.
-    Pin this on https://t.me/etc12tell4 — button opens private bot sell form.
-    """
-    if update.effective_chat and update.effective_chat.type != "private":
-        await update.message.reply_text("Run /channelpost in a private chat with the bot.")
+    """Owner: post full menu buttons into the public channel (URL deep links)."""
+    if not is_private_chat(update):
         return
+    me = (await context.bot.get_me()).username or "Tadeluonlineshoppingbot"
+    base = "https://t.me/%s?start=" % me
+    web = (WEBSITE_URL or "https://itshpen-svg.github.io/").rstrip("/")
 
-    me = BOT_USERNAME
-    try:
-        me = ((await context.bot.get_me()).username or BOT_USERNAME).lstrip("@")
-    except Exception:
-        pass
-    sell_url = "https://t.me/%s?start=sell" % me
-
-    # Message to pin ON THE CHANNEL
-    channel_text = (
-        "📦 Sell on Dejaf Tadlu (C2C)\n\n"
-        "1. Tap the button below\n"
-        "2. You open the bot in a private chat\n"
-        "3. Fill: name → price → description → photo → contact\n"
-        "4. We review — only approved items are posted here\n\n"
-        "Channel: " + CHANNEL_LINK + "\n"
-        "Bot: @%s"
-    ) % me
-
+    # Full menu — same actions as the bot, but opens private chat with the bot
+    text = (
+        "🛍️ Dejaf Tadlu — shop & sell\n\n"
+        "Tap a button:\n"
+        "• Browse / Asbeza / Cart / Checkout → opens the bot (private chat)\n"
+        "• Sell an item → fill details in the bot (approved posts appear here)\n"
+        "• Website → online shop\n\n"
+        "Channel: https://t.me/etc12tell4"
+    )
     kb = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("📦 Sell an item", url=sell_url)]]
+        [
+            [InlineKeyboardButton("🛍 Browse Categories", url=base + "categories")],
+            [InlineKeyboardButton("🥬 Weekly Asbeza", url=base + "asbeza")],
+            [
+                InlineKeyboardButton("🛒 View Cart", url=base + "cart"),
+                InlineKeyboardButton("✅ Checkout", url=base + "checkout"),
+            ],
+            [InlineKeyboardButton("📦 Sell an item (C2C)", url=base + "sell")],
+            [InlineKeyboardButton("🌐 Visit Our Website", url=web)],
+            [InlineKeyboardButton("🤖 Open bot", url="https://t.me/" + me)],
+        ]
     )
 
+    # Send to owner for preview
     await update.message.reply_text(
-        "✅ Channel interlink ready.\n\n"
-        "1) Forward the NEXT message into " + CHANNEL_LINK + "\n"
-        "2) Pin it on the channel\n\n"
-        "Deep link (for manual button):\n" + sell_url
+        "Preview — forward the next message into your channel "
+        "(or use the bot as channel admin to post it):\n\n"
+        "Links:\n"
+        "Categories: " + base + "categories\n"
+        "Asbeza: " + base + "asbeza\n"
+        "Cart: " + base + "cart\n"
+        "Sell: " + base + "sell\n"
+        "Web: " + web,
     )
-    await update.message.reply_text(channel_text, reply_markup=kb)
+    await update.message.reply_text(text, reply_markup=kb)
+
+    # Try to post directly to the market channel if bot is admin
+    ch = MARKET_CHANNEL_ID or DEFAULT_CHANNEL
+    if ch:
+        try:
+            cid = normalize_chat_id(ch)
+            await context.bot.send_message(chat_id=cid, text=text, reply_markup=kb)
+            await update.message.reply_text("✅ Also posted to the channel.")
+        except Exception as e:
+            logger.warning("Could not auto-post menu to channel: %s", e)
+            await update.message.reply_text(
+                "Could not post to channel automatically. "
+                "Forward the preview message above into the channel as admin."
+            )
 
 
 async def sell_cmd(update, context):
