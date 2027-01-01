@@ -1,5 +1,5 @@
 """
-Dejaf Tadlu - Telegram Ordering Bot
+Dejaf Tadlu -[t.me/etc12tell4](https://t.me/etc12tell4) - Telegram Ordering - Bot https://t.me/Tadeluonlinshoppingbot
 Browse catalog, cart, checkout. Order summary goes to shop owner.
 """
 
